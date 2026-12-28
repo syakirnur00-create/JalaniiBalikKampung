@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>JalaniiBalikKampung</title>
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@600;800&display=swap" rel="stylesheet">
+<style>
+*{margin:0;padding:0;box-sizing:border-box;user-select:none;-webkit-user-select:none;touch-action:none}
+html,body{height:100%;overflow:hidden;background:#12343b;font-family:'Baloo 2',sans-serif;color:#fff}
+canvas{display:block}
+.full{position:fixed;inset:0}
+#intro{z-index:9;background:linear-gradient(#12343b,#1f5c5a);display:flex;flex-direction:column;align-items:center;justify-content:center;transition:opacity .8s}
+#intro svg{width:min(48vmin,230px);animation:pop 1s cubic-bezier(.2,1.6,.4,1) both}
+#intro h1{font-size:clamp(24px,7vw,48px);color:#ffd166;animation:pop 1s .6s both}
+@keyframes pop{from{transform:scale(.3);opacity:0}}
+#menu{position:fixed;top:0;bottom:0;right:0;width:clamp(190px,42vw,380px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:28px;padding:16px;background:linear-gradient(90deg,transparent,rgba(10,40,45,.88) 35%);text-align:center}
+#menu h2{font-size:clamp(26px,5vw,46px);line-height:1;color:#ffd166;text-shadow:0 4px 0 #7a3b12}
+#play{font:800 30px 'Baloo 2',sans-serif;color:#3a1c05;background:#ffb627;border:0;border-radius:18px;padding:8px 44px;box-shadow:0 9px 0 #a85d06;cursor:pointer;transition:transform .08s,box-shadow .08s}
+#play.down{transform:translateY(9px) scale(.94);box-shadow:0 0 0 #a85d06}
+#fade{background:#000;opacity:0;pointer-events:none;transition:opacity .5s;z-index:5}
+.pad{position:fixed;width:72px;height:72px;border-radius:50%;border:2px solid #fff9;background:#0006;color:#fff;font:800 24px 'Baloo 2',sans-serif;bottom:calc(20px + env(safe-area-inset-bottom))}
+#hud{display:none}
+#spd{position:fixed;top:calc(10px + env(safe-area-inset-top));left:14px;font-size:30px;text-shadow:0 2px 4px #000}
+#spd small{display:block;font-size:13px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div id="intro" class="full">
+ <svg viewBox="0 0 200 200" aria-label="Logo">
+  <circle cx="100" cy="100" r="95" fill="#ff8c42"/>
+  <circle cx="100" cy="92" r="42" fill="#ffd166"/>
+  <path d="M7 115Q55 80 100 112T193 112A95 95 0 0 1 7 115Z" fill="#2a9d5c"/>
+  <path d="M90 108h20l45 75q-55 24-110 0Z" fill="#333d45"/>
+  <path d="M100 116v16m0 14v24" stroke="#fff" stroke-width="5"/>
+  <path d="M35 100V80l20-16 20 16v20Z" fill="#7a3b12"/>
+ </svg>
+ <h1>JalaniiBalikKampung</h1>
+</div>
+<div id="menu"><h2>Jalanii<br>Balik<br>Kampung</h2><button id="play">▶ Play</button></div>
+<div id="hud">
+ <div id="spd"><span>0</span> km/j<small>Papan kekunci: WASD / anak panah, H = hon</small></div>
+ <button class="pad" data-k="l" style="left:16px">◀</button>
+ <button class="pad" data-k="r" style="left:100px">▶</button>
+ <button class="pad" data-k="b" style="right:100px">⏬</button>
+ <button class="pad" data-k="g" style="right:16px">⏫</button>
+ <button class="pad" data-k="h" style="right:16px;bottom:110px;width:58px;height:58px;font-size:15px">HON</button>
+</div>
+<div id="fade" class="full"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE,$=s=>document.querySelector(s);
+const R=new T.WebGLRenderer({antialias:true});
+R.setPixelRatio(Math.min(devicePixelRatio,2));
+R.shadowMap.enabled=true;R.outputEncoding=T.sRGBEncoding;
+document.body.prepend(R.domElement);
+const S=new T.Scene();S.background=new T.Color(0x9fd3ee);S.fog=new T.Fog(0x9fd3ee,70,220);
+const C=new T.PerspectiveCamera(55,1,.1,500);
+function size(){R.setSize(innerWidth,innerHeight);C.aspect=innerWidth/innerHeight;C.fov=C.aspect<1?75:55;C.updateProjectionMatrix()}
+addEventListener('resize',size);size();
+
+// pantulan langit untuk cat kereta
+const env=new T.Scene();
+[[0xcfe9ff,0,40,0],[0x6b7a55,0,-40,0],[0xffffff,40,10,0],[0x8fb8d8,-40,10,0]].forEach(([c,x,y,z])=>{const m=new T.Mesh(new T.SphereGeometry(22),new T.MeshBasicMaterial({color:c}));m.position.set(x,y,z);env.add(m)});
+env.background=new T.Color(0x9fc4dd);
+S.environment=new T.PMREMGenerator(R).fromScene(env,.04).texture;
+
+S.add(new T.HemisphereLight(0xdff1ff,0x55603a,.55));
+const sun=new T.DirectionalLight(0xfff0d0,1);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+Object.assign(sun.shadow.camera,{left:-18,right:18,top:18,bottom:-18});S.add(sun,sun.target);
+
+const M=(c,r=.8,m=0)=>new T.MeshStandardMaterial({color:c,roughness:r,metalness:m});
+function add(p,g,m,x,y,z){const o=new T.Mesh(g,m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;p.add(o);return o}
+const box=(p,w,h,d,m,x,y,z)=>add(p,new T.BoxGeometry(w,h,d),m,x,y,z);
+const flat=(w,d,c,x,y,z)=>{const o=box(S,w,.02,d,M(c,.95),x,y,z);o.castShadow=false;return o};
+
+// dunia: rumput, jalan, parking lot
+flat(400,500,0x4f8f3a,0,-.06,0);
+flat(12,500,0x3b4046,0,-.02,0);
+for(let z=-240;z<240;z+=8)flat(.18,4,0xffffff,0,0,z);
+[-5.6,5.6].forEach(x=>flat(.15,500,0xffd166,x,0,0));
+flat(30,36,0x50555b,21,-.01,0);
+for(let x=12;x<=34;x+=3.6)[-13,13].forEach(z=>flat(.12,6,0xffffff,x,.01,z));
+for(let z=-230;z<230;z+=11)[-11,42].forEach((x,i)=>{
+ const tx=x+(i?1:-1)*(Math.abs(z*7)%9);
+ add(S,new T.CylinderGeometry(.18,.3,4),M(0x7a5230),tx,2,z);
+ add(S,new T.SphereGeometry(1.8,8,6),M(z%2?0x2f7d32:0x3c9142),tx,4.6,z);
+});
+for(let z=-200;z<200;z+=60){ // rumah kampung
+ const h=new T.Group();h.position.set(-22,0,z);S.add(h);
+ box(h,7,3,6,M(0xc98a52),0,2.4,0);
+ add(h,new T.ConeGeometry(5.6,2.4,4),M(0x8c2f23),0,5.1,0).rotation.y=Math.PI/4;
+ [-3,3].forEach(a=>[-2.5,2.5].forEach(b=>box(h,.3,1,.3,M(0x5a3a22),a,.5,b)));
+}
+
+// kereta sedan kompak (rekaan sendiri)
+function car(color){
+ const g=new T.Group(),paint=new T.MeshPhysicalMaterial({color,roughness:.28,metalness:.25,clearcoat:1,clearcoatRoughness:.08});
+ const glass=M(0x14222e,.05,.9),black=M(0x111315,.55),chrome=M(0xdde2e6,.15,1);
+ function side(s,w,m,b){
+  const e=new T.ExtrudeGeometry(s,{depth:w,bevelThickness:b,bevelSize:b*.7,bevelSegments:4,curveSegments:16});
+  e.rotateY(-Math.PI/2);e.translate(w/2,0,0);return add(g,e,m,0,0,0);
+ }
+ const s=new T.Shape();s.moveTo(-2.1,.34);s.lineTo(-1.82,.34);s.absarc(-1.35,.34,.47,Math.PI,0,true);
+ s.lineTo(.83,.34);s.absarc(1.3,.34,.47,Math.PI,0,true);s.lineTo(2.05,.34);
+ s.quadraticCurveTo(2.22,.55,2.08,.78);s.quadraticCurveTo(1.7,.96,1,1.03);s.lineTo(-1.4,1.11);
+ s.lineTo(-2.08,1.04);s.quadraticCurveTo(-2.24,.75,-2.1,.34);
+ side(s,1.52,paint,.1);
+ const c=new T.Shape();c.moveTo(1.02,1.04);c.lineTo(.32,1.5);c.quadraticCurveTo(-.2,1.62,-.85,1.5);c.lineTo(-1.55,1.08);
+ side(c,1.42,glass,.05);
+ const r=new T.Shape();r.moveTo(.36,1.49);r.quadraticCurveTo(-.2,1.63,-.9,1.49);r.lineTo(-.82,1.55);r.quadraticCurveTo(-.2,1.71,.3,1.55);
+ side(r,1.42,paint,.05);
+ [-.76,.76].forEach(x=>{
+  box(g,.04,.5,.11,black,x,1.3,-.2);
+  box(g,.03,.035,2.2,chrome,x*1.1,1.09,-.25);
+  [.2,-.65].forEach(z=>box(g,.04,.04,.2,chrome,x*1.14,.9,z));
+  box(g,.02,.6,.015,black,x*1.135,.73,-.2);
+  box(g,.24,.14,.18,paint,x*1.3,1.13,.82);
+ });
+ g.wheels=[];g.front=[];
+ [-.77,.77].forEach(x=>[-1.35,1.3].forEach(z=>{
+  const p=new T.Group(),w=new T.Group();p.position.set(x,.36,z);p.add(w);g.add(p);
+  const cyl=(r,h,m)=>add(w,new T.CylinderGeometry(r,r,h,24),m,0,0,0).rotation.z=Math.PI/2;
+  cyl(.36,.24,black);cyl(.23,.25,chrome);cyl(.06,.28,black);
+  for(let i=0;i<5;i++){const a=i*1.2566,k=box(w,.265,.14,.05,black,0,Math.sin(a)*.14,Math.cos(a)*.14);k.rotation.x=-a}
+  g.wheels.push(w);if(z>0)g.front.push(p);
+ }));
+ const lamp=(c)=>new T.MeshStandardMaterial({color:c,emissive:c,emissiveIntensity:.45,roughness:.1});
+ [-.56,.56].forEach(x=>{
+  box(g,.4,.13,.08,lamp(0xeaf6ff),x,.78,2.14).rotation.y=x*.3;
+  box(g,.38,.17,.08,lamp(0xc9101c),x,.9,-2.23);
+ });
+ box(g,.66,.17,.06,black,0,.73,2.19);box(g,.7,.025,.07,chrome,0,.83,2.18);
+ box(g,1.1,.18,.06,black,0,.45,2.18);
+ const cv=document.createElement('canvas');cv.width=256;cv.height=64;const x=cv.getContext('2d');
+ x.fillStyle='#000';x.fillRect(0,0,256,64);x.fillStyle='#fff';x.font='bold 44px Arial';x.textAlign='center';x.fillText('JBK 2026',128,48);
+ const pm=new T.MeshBasicMaterial({map:new T.CanvasTexture(cv)});
+ add(g,new T.PlaneGeometry(.5,.13),pm,0,.57,2.27);
+ add(g,new T.PlaneGeometry(.5,.13),pm,0,.68,-2.3).rotation.y=Math.PI;
+ S.add(g);return g;
+}
+const P=car(0xf7f8fa);
+const A=car(0xf7f8fa);A.position.set(-3,0,-60);
+const parked=[[0xb3202a,13.8,-13],[0x2458a6,21,-13],[0x777d84,28.2,13],[0x222529,17.4,13]].map(([c,x,z])=>{const k=car(c);k.position.set(x,0,z);k.rotation.y=z>0?Math.PI:0;return k});
+
+// bunyi
+let ac,eng,vol;
+function tone(f,d,type='square',v=.15){const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=f;g.gain.setValueAtTime(v,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}
+function audio(){ac=new(window.AudioContext||window.webkitAudioContext)();ac.resume();eng=ac.createOscillator();vol=ac.createGain();const f=ac.createBiquadFilter();f.frequency.value=300;eng.type='sawtooth';eng.frequency.value=45;vol.gain.value=0;eng.connect(f).connect(vol).connect(ac.destination);eng.start()}
+const horn=()=>{tone(420,.5);tone(520,.5)};
+
+let mode='menu',h=-Math.PI/2,v=0,steer=0;
+const K={};
+const map={ArrowUp:'g',w:'g',ArrowDown:'b',s:'b',ArrowLeft:'l',a:'l',ArrowRight:'r',d:'r',h:'h'};
+const set=(k,on)=>{if(k==='h'&&on&&!K.h&&mode==='game')horn();K[k]=on};
+['keydown','keyup'].forEach(t=>addEventListener(t,e=>{const k=map[e.key.length>1?e.key:e.key.toLowerCase()];if(k){e.preventDefault();set(k,t==='keydown')}}));
+document.querySelectorAll('.pad').forEach(b=>{
+ b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);set(b.dataset.k,true)};
+ b.onpointerup=b.onpointercancel=()=>set(b.dataset.k,false);
+});
+
+setTimeout(()=>{$('#intro').style.opacity=0;setTimeout(()=>$('#intro').hidden=true,800)},3000);
+
+$('#play').onclick=()=>{
+ if(ac)return;
+ audio();tone(520,.12);setTimeout(()=>tone(880,.25),110);
+ $('#play').classList.add('down');setTimeout(()=>$('#play').classList.remove('down'),180);
+ setTimeout(()=>$('#fade').style.opacity=1,300);
+ setTimeout(()=>{
+  mode='game';A.visible=false;P.position.set(24,0,0);P.rotation.y=h;
+  C.position.set(32,4,0);$('#menu').hidden=true;$('#hud').style.display='block';
+  $('#fade').style.opacity=0;vol.gain.value=.08;
+ },850);
+};
+
+const look=new T.Vector3(),want=new T.Vector3(),clock=new T.Clock();
+function loop(){
+ requestAnimationFrame(loop);
+ const dt=Math.min(clock.getDelta(),.05);let f;
+ if(mode==='menu'){
+  f=A;A.position.z+=12*dt;if(A.position.z>150)A.position.z=-150;
+  A.wheels.forEach(w=>w.rotation.x+=12*dt/.36);
+  P.position.set(3,0,A.position.z-22);
+  const z=A.position.z;C.position.set(5,3,z+8);
+  C.lookAt(-3+2.4,.8,z-2.2);
+ }else{
+  f=P;
+  if(K.g)v+=(v<0?18:7)*dt;
+  if(K.b)v-=(v>0?18:4)*dt;
+  if(!K.g&&!K.b)v*=1-.8*dt;
+  v=Math.max(-6,Math.min(28,v));
+  steer+=(((K.l?1:0)-(K.r?1:0))*.5/(1+Math.abs(v)*.05)-steer)*Math.min(1,8*dt);
+  h+=v*Math.tan(steer)/2.65*dt;
+  const ox=P.position.x,oz=P.position.z;
+  P.position.x=Math.max(-8,Math.min(36,ox+Math.sin(h)*v*dt));
+  P.position.z=Math.max(-235,Math.min(235,oz+Math.cos(h)*v*dt));
+  if(parked.some(k=>Math.abs(k.position.x-P.position.x)<2.1&&Math.abs(k.position.z-P.position.z)<4)){
+   P.position.x=ox;P.position.z=oz;if(Math.abs(v)>2)tone(80,.3,'sawtooth',.3);v*=-.3;
+  }
+  P.rotation.y=h;
+  P.wheels.forEach(w=>w.rotation.x+=v*dt/.36);
+  P.front.forEach(p=>p.rotation.y=steer);
+  want.set(P.position.x-Math.sin(h)*8,3.4,P.position.z-Math.cos(h)*8);
+  C.position.lerp(want,1-Math.exp(-5*dt));
+  look.set(P.position.x+Math.sin(h)*2,1,P.position.z+Math.cos(h)*2);C.lookAt(look);
+  eng.frequency.value=45+Math.abs(v)*5;
+  $('#spd span').textContent=Math.round(Math.abs(v)*3.6);
+ }
+ sun.position.set(f.position.x+12,22,f.position.z+8);sun.target.position.copy(f.position);
+ R.render(S,C);
+}
+loop();
+</script>
+</body>
+</html>
