@@ -40,7 +40,7 @@ canvas{display:block}
 </div>
 <div id="menu"><h2>Jalanii<br>Balik<br>Kampung</h2><button id="play">▶ Play</button></div>
 <div id="hud">
- <div id="spd"><span>0</span> km/j<small>Papan kekunci: WASD / anak panah, H = hon</small></div>
+ <div id="spd"><span>0</span> km/j<small id="km">KM 0.0 / 100</small><small>Papan kekunci: WASD / anak panah, H = hon</small></div>
  <button class="pad" data-k="l" style="left:16px">◀</button>
  <button class="pad" data-k="r" style="left:100px">▶</button>
  <button class="pad" data-k="b" style="right:100px">⏬</button>
@@ -74,25 +74,6 @@ const M=(c,r=.8,m=0)=>new T.MeshStandardMaterial({color:c,roughness:r,metalness:
 function add(p,g,m,x,y,z){const o=new T.Mesh(g,m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;p.add(o);return o}
 const box=(p,w,h,d,m,x,y,z)=>add(p,new T.BoxGeometry(w,h,d),m,x,y,z);
 const flat=(w,d,c,x,y,z)=>{const o=box(S,w,.02,d,M(c,.95),x,y,z);o.castShadow=false;return o};
-
-// dunia: rumput, jalan, parking lot
-flat(400,500,0x4f8f3a,0,-.06,0);
-flat(12,500,0x3b4046,0,-.02,0);
-for(let z=-240;z<240;z+=8)flat(.18,4,0xffffff,0,0,z);
-[-5.6,5.6].forEach(x=>flat(.15,500,0xffd166,x,0,0));
-flat(30,36,0x50555b,21,-.01,0);
-for(let x=12;x<=34;x+=3.6)[-13,13].forEach(z=>flat(.12,6,0xffffff,x,.01,z));
-for(let z=-230;z<230;z+=11)[-11,42].forEach((x,i)=>{
- const tx=x+(i?1:-1)*(Math.abs(z*7)%9);
- add(S,new T.CylinderGeometry(.18,.3,4),M(0x7a5230),tx,2,z);
- add(S,new T.SphereGeometry(1.8,8,6),M(z%2?0x2f7d32:0x3c9142),tx,4.6,z);
-});
-for(let z=-200;z<200;z+=60){ // rumah kampung
- const h=new T.Group();h.position.set(-22,0,z);S.add(h);
- box(h,7,3,6,M(0xc98a52),0,2.4,0);
- add(h,new T.ConeGeometry(5.6,2.4,4),M(0x8c2f23),0,5.1,0).rotation.y=Math.PI/4;
- [-3,3].forEach(a=>[-2.5,2.5].forEach(b=>box(h,.3,1,.3,M(0x5a3a22),a,.5,b)));
-}
 
 // kereta sedan kompak (rekaan sendiri)
 function car(color){
@@ -140,9 +121,87 @@ function car(color){
  add(g,new T.PlaneGeometry(.5,.13),pm,0,.68,-2.3).rotation.y=Math.PI;
  S.add(g);return g;
 }
+// ===== LEBUH RAYA 100 KM =====
+const END=100000,L=200,RNR=[2000,22000,42000,62000,82000];
+const inRnr=z=>RNR.some(r=>Math.abs(z-r)<70);
+const mat={grass:M(0x4f8f3a),road:M(0x3b4046,.95),white:M(0xffffff),yellow:M(0xffd166),steel:M(0xb8c0c6,.4,.6),trunk:M(0x7a5230),leaf:M(0x2f7d32),wall:M(0xf1e3c2),roof:M(0xa83224),green:M(0x0f7a55),red:M(0xc9252d),lot:M(0x50555b)};
+function blk(p,w,h,d,m,x,y,z){const o=box(p,w,h,d,m,x,y,z);o.castShadow=false;return o}
+const ground=new T.Group();S.add(ground);
+blk(ground,500,.02,900,mat.grass,0,-.06,0);blk(ground,26,.02,900,mat.road,0,-.03,0);
+[-12,-.9,.9,12].forEach(x=>blk(ground,.15,.02,900,mat.yellow,x,0,0));
+blk(ground,.5,.8,900,mat.steel,0,.4,0);
+function board(p,w,h,x,y,z){
+ const c=document.createElement('canvas');c.width=512;c.height=Math.round(512*h/w);
+ const g=c.getContext('2d'),t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;
+ const o=add(p,new T.PlaneGeometry(w,h),new T.MeshBasicMaterial({map:t,toneMapped:false}),x,y,z);o.rotation.y=Math.PI;
+ return (bg,a,b='',fg='#fff')=>{g.fillStyle=bg;g.fillRect(0,0,c.width,c.height);g.strokeStyle=fg;g.lineWidth=8;g.strokeRect(8,8,c.width-16,c.height-16);
+  g.fillStyle=fg;g.textAlign='center';g.textBaseline='middle';g.font="800 54px 'Baloo 2',Arial";g.fillText(a,256,c.height*(b?.34:.5),480);
+  g.font="600 40px 'Baloo 2',Arial";if(b)g.fillText(b,256,c.height*.7,480);t.needsUpdate=true};
+}
+// iklan LCD (jenama rekaan)
+const ads=[['#c2185b','Teh Tarik Pak Mat','Kaw! Singgah R&R'],['#e65100','Nasi Lemak Kak Yah','Sambal pedas berapi'],['#1565c0','SelajuNet 5G','Laju sampai kampung'],['#2e7d32','Selamat Hari Raya','Pandu cermat, sampai selamat'],['#4a148c','Kuih Raya Mak Jah','Tempah sekarang!']];
+const chunks=[...Array(5)].map(()=>{
+ const g=new T.Group();S.add(g);
+ for(let z=0;z<L;z+=12.5)[-8,-4.5,4.5,8].forEach(x=>blk(g,.16,.02,5,mat.white,x,.01,z));
+ const rails=[];
+ for(let z=10;z<L;z+=20){blk(g,.12,.3,20,mat.steel,-13.3,.7,z);rails.push(blk(g,.12,.3,20,mat.steel,13.3,.7,z))}
+ for(let z=5;z<L;z+=22)[-1,1].forEach(s=>{ // kelapa sawit
+  const x=s*(s>0?48:20)+s*(z*7%11);
+  blk(g,.5,4,.5,mat.trunk,x,2,z);
+  for(let i=0;i<3;i++)blk(g,5,.12,.7,mat.leaf,x,4.2,z).rotation.set(0,i*1.047,.12);
+ });
+ const gantry=new T.Group();g.add(gantry);gantry.position.z=60;
+ [.3,13.6].forEach(x=>blk(gantry,.3,7,.3,mat.steel,x,3.5,0));blk(gantry,13.6,.25,.25,mat.steel,7,7,0);
+ const sign=board(gantry,10,2.8,6.8,6,-.2);
+ blk(g,.4,6,.4,mat.trunk,18,3,140);blk(g,8.4,4.4,.3,mat.lot,18,7.5,140.2);
+ const lcd=board(g,8,4,18,7.5,140);
+ return {g,rails,sign,lcd,gantry,i:null};
+});
+let adN=0;
+const showAd=c=>c.lcd(...ads[(((c.i+adN)%5)+5)%5]);
+setInterval(()=>{adN++;chunks.forEach(c=>c.i!==null&&showAd(c))},4000);
+// R&R: gerai, surau, stesen minyak, parkir
+const rnr=new T.Group();S.add(rnr);
+blk(rnr,30,.02,140,mat.lot,28,-.01,0);
+[-35,-10].forEach(z=>{blk(rnr,7,3,18,mat.wall,40,1.5,z);blk(rnr,9,.6,20,mat.roof,40,3.4,z)});
+blk(rnr,7,4,9,mat.wall,40,2,18);add(rnr,new T.SphereGeometry(3,16,8,0,7,0,1.57),mat.green,40,4,18);
+blk(rnr,12,.6,16,mat.red,27,5,48);[42,54].forEach(z=>{blk(rnr,.4,5,.4,mat.steel,27,2.5,z);blk(rnr,1,1.6,.6,mat.green,25,.8,z)});
+board(rnr,7,2,40,5,-44.2)('#b71c1c','GERAI MAKAN','Nasi • Satay • Cendol');
+board(rnr,5,3,16,4,-68)('#0d47a1','R&R JBK','Surau • Minyak • Tandas');
+const parked=[[0xb3202a,-30],[0x2458a6,-20],[0x777d84,-5],[0x222529,10]].map(([c,z])=>{const k=car(c);rnr.add(k);k.position.set(32,0,z);k.rotation.y=Math.PI/2;return k});
+function world(z){
+ ground.position.z=z;
+ const n=Math.floor(z/L);
+ for(let i=n-1;i<=n+3;i++){
+  const c=chunks[((i%5)+5)%5];if(c.i===i)continue;
+  c.i=i;c.g.position.z=i*L;
+  c.rails.forEach((r,j)=>r.visible=!inRnr(i*L+10+j*20));
+  const gz=i*L+60,km=Math.max(0,gz/1000),next=RNR.find(r=>r>gz);
+  c.gantry.visible=i%2===0&&gz<END;
+  if(i%4===0)c.sign('#0f6b45','KAMPUNG '+Math.max(0,100-km).toFixed(0)+' km','KM '+km.toFixed(1)+' • Had laju 110');
+  else c.sign('#0d47a1',next?'R&R '+((next-gz)/1000).toFixed(1)+' km':'Terus ke Kampung','Ikut lorong kiri');
+  showAd(c);
+ }
+ rnr.position.z=RNR.find(r=>r>z-300)||RNR[4];
+}
+// trafik: separuh sehala, separuh arah bertentangan
+const traffic=[0xb3202a,0x2458a6,0xf2b705,0x777d84,0x1b7f5b,0x222529,0xe8e8e8,0x7b3fa0,0xd35400,0x0097a7].map((col,i)=>{
+ const k=car(col),dir=i<5?1:-1;
+ k.position.set(dir*[2.7,6.3,9.8][i%3],0,30+i%5*60);k.rotation.y=dir>0?0:Math.PI;
+ k.u={dir,v:19+i%5*2.5};return k;
+});
+function drive(dt,z){
+ traffic.forEach(k=>{
+  const {dir,v}=k.u;k.position.z+=dir*v*dt;
+  k.wheels.forEach(w=>w.rotation.x+=v*dt/.36);
+  const d=k.position.z-z;
+  if(mode==='game'&&dir>0&&d<0&&d>-9&&Math.abs(k.position.x-P.position.x)<2){k.position.z=z-9;return}
+  if(d<-100)k.position.z=z+250+Math.random()*100;
+  else if(d>360)k.position.z=z-90;
+ });
+}
 const P=car(0xf7f8fa);
-const A=car(0xf7f8fa);A.position.set(-3,0,-60);
-const parked=[[0xb3202a,13.8,-13],[0x2458a6,21,-13],[0x777d84,28.2,13],[0x222529,17.4,13]].map(([c,x,z])=>{const k=car(c);k.position.set(x,0,z);k.rotation.y=z>0?Math.PI:0;return k});
+const A=car(0xf7f8fa);A.position.set(6.3,0,-60);
 
 // bunyi
 let ac,eng,vol;
@@ -150,7 +209,7 @@ function tone(f,d,type='square',v=.15){const o=ac.createOscillator(),g=ac.create
 function audio(){ac=new(window.AudioContext||window.webkitAudioContext)();ac.resume();eng=ac.createOscillator();vol=ac.createGain();const f=ac.createBiquadFilter();f.frequency.value=300;eng.type='sawtooth';eng.frequency.value=45;vol.gain.value=0;eng.connect(f).connect(vol).connect(ac.destination);eng.start()}
 const horn=()=>{tone(420,.5);tone(520,.5)};
 
-let mode='menu',h=-Math.PI/2,v=0,steer=0;
+let mode='menu',h=0,done=false,v=0,steer=0;
 const K={};
 const map={ArrowUp:'g',w:'g',ArrowDown:'b',s:'b',ArrowLeft:'l',a:'l',ArrowRight:'r',d:'r',h:'h'};
 const set=(k,on)=>{if(k==='h'&&on&&!K.h&&mode==='game')horn();K[k]=on};
@@ -168,8 +227,8 @@ $('#play').onclick=()=>{
  $('#play').classList.add('down');setTimeout(()=>$('#play').classList.remove('down'),180);
  setTimeout(()=>$('#fade').style.opacity=1,300);
  setTimeout(()=>{
-  mode='game';A.visible=false;P.position.set(24,0,0);P.rotation.y=h;
-  C.position.set(32,4,0);$('#menu').hidden=true;$('#hud').style.display='block';
+  mode='game';A.visible=false;P.position.set(2.7,0,0);P.rotation.y=h;
+  C.position.set(2.7,4,-9);$('#menu').hidden=true;$('#hud').style.display='block';
   $('#fade').style.opacity=0;vol.gain.value=.08;
  },850);
 };
@@ -181,32 +240,38 @@ function loop(){
  if(mode==='menu'){
   f=A;A.position.z+=12*dt;if(A.position.z>150)A.position.z=-150;
   A.wheels.forEach(w=>w.rotation.x+=12*dt/.36);
-  P.position.set(3,0,A.position.z-22);
-  const z=A.position.z;C.position.set(5,3,z+8);
-  C.lookAt(-3+2.4,.8,z-2.2);
+  P.position.set(2.7,0,A.position.z-22);
+  const z=A.position.z;C.position.set(14,3.5,z+9);
+  C.lookAt(7,1,z-2);
  }else{
   f=P;
   if(K.g)v+=(v<0?18:7)*dt;
   if(K.b)v-=(v>0?18:4)*dt;
   if(!K.g&&!K.b)v*=1-.8*dt;
-  v=Math.max(-6,Math.min(28,v));
+  v=Math.max(-6,Math.min(50,v));
   steer+=(((K.l?1:0)-(K.r?1:0))*.5/(1+Math.abs(v)*.05)-steer)*Math.min(1,8*dt);
   h+=v*Math.tan(steer)/2.65*dt;
   const ox=P.position.x,oz=P.position.z;
-  P.position.x=Math.max(-8,Math.min(36,ox+Math.sin(h)*v*dt));
-  P.position.z=Math.max(-235,Math.min(235,oz+Math.cos(h)*v*dt));
-  if(parked.some(k=>Math.abs(k.position.x-P.position.x)<2.1&&Math.abs(k.position.z-P.position.z)<4)){
-   P.position.x=ox;P.position.z=oz;if(Math.abs(v)>2)tone(80,.3,'sawtooth',.3);v*=-.3;
-  }
+  let nx=ox+Math.sin(h)*v*dt,nz=Math.max(-20,Math.min(END,oz+Math.cos(h)*v*dt));
+  nx=Math.max(1.7,Math.min(33,nx));
+  if(nx>12.4&&!inRnr(nz)){if(ox>12.4){nz=oz;v*=-.2}else nx=12.4}
+  P.position.set(nx,0,nz);
+  const hit=[...traffic,...parked].some(k=>{const q=k.getWorldPosition(look);return Math.abs(q.x-nx)<(k.u?1.9:4)&&Math.abs(q.z-nz)<(k.u?4.3:2)});
+  if(hit){P.position.set(ox,0,oz);if(Math.abs(v)>2)tone(80,.3,'sawtooth',.3);v=-Math.sign(v||1)*3}
+  C.position.z+=P.position.z-oz;
+  const nr=RNR.find(r=>r>nz);
+  $('#km').textContent='KM '+(Math.max(0,nz)/1000).toFixed(1)+' / 100'+(nr?' • R&R '+((nr-nz)/1000).toFixed(1)+' km':'');
+  if(nz>=END&&!done){done=true;v=0;$('#km').textContent='Sampai kampung! Selamat Hari Raya';tone(880,.6)}
   P.rotation.y=h;
   P.wheels.forEach(w=>w.rotation.x+=v*dt/.36);
   P.front.forEach(p=>p.rotation.y=steer);
   want.set(P.position.x-Math.sin(h)*8,3.4,P.position.z-Math.cos(h)*8);
   C.position.lerp(want,1-Math.exp(-5*dt));
   look.set(P.position.x+Math.sin(h)*2,1,P.position.z+Math.cos(h)*2);C.lookAt(look);
-  eng.frequency.value=45+Math.abs(v)*5;
+  eng.frequency.value=45+Math.abs(v)*4;
   $('#spd span').textContent=Math.round(Math.abs(v)*3.6);
  }
+ world(f.position.z);drive(dt,f.position.z);
  sun.position.set(f.position.x+12,22,f.position.z+8);sun.target.position.copy(f.position);
  R.render(S,C);
 }
