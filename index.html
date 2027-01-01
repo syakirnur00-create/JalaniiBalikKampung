@@ -10,6 +10,7 @@
 html,body{height:100%;overflow:hidden;background:#091316;font-family:'Plus Jakarta Sans',sans-serif;color:#fff}
 canvas{display:block}
 body>canvas{filter:contrast(1.08) saturate(1.12)}
+#grade{position:fixed;inset:0;pointer-events:none;z-index:1;mix-blend-mode:soft-light}
 #flash{position:fixed;inset:0;pointer-events:none;background:#eef6ff;opacity:0;transition:opacity .08s;z-index:2}
 .full{position:fixed;inset:0}
 
@@ -487,17 +488,91 @@ const inRnr = z => RNR.some(r => Math.abs(z - r) < 70);
 const mat = { white: M(0xffffff), yellow: M(0xffd166), steel: M(0xb8c0c6, .4, .6), trunk: M(0x7a5230), wall: M(0xf1e3c2), roof: M(0xa83224), green: M(0x0f7a55), red: M(0xc9252d), lot: M(0x50555b), lamp: new T.MeshBasicMaterial({ color: 0xfff3d0 }) };
 function blk(p, w, h, d, m, x, y, z) { const o = box(p, w, h, d, m, x, y, z); o.castShadow = false; return o; }
 
-const ground = new T.Group(); S.add(ground);
-function noise(base, dots, rx, ry) {
- const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
- g.fillStyle = base; g.fillRect(0, 0, 256, 256);
- for (let i = 0; i < 5000; i++) { g.fillStyle = dots[i % dots.length]; g.fillRect(Math.random() * 256, Math.random() * 256, 2, 2); }
- const t = new T.CanvasTexture(c); t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(rx, ry); t.encoding = T.sRGBEncoding; t.anisotropy = 8; return t;
+// ===== Instancing + seeded procedural scatter =====
+const plants = [], dummy = new T.Object3D(), tint = new T.Color(), UNIT = new T.BoxGeometry(1, 1, 1), bounds = new T.Box3(), corner = new T.Vector3();
+function inst(p, geo, m, n, scaled) {
+ const o = new T.InstancedMesh(geo.clone(), m, n);
+ o.geometry.boundingSphere = new T.Sphere(); o.u = n; p.add(o); if (scaled) plants.push(o); return o;
 }
-const gt = noise('#537832', ['#456627', '#648a3b', '#749644', '#3b5921'], 60, 100);
-const at = noise('#3c3f44', ['#2f3237', '#4a4e54', '#25272b'], 2, 150);
-const roadMat = new T.MeshStandardMaterial({ map: at, roughness: .85, metalness: .08 });
-blk(ground, 500, .02, 900, new T.MeshStandardMaterial({ map: gt, roughness: 1 }), 0, -.06, 0);
+// also refits the bounding sphere, so off-screen batches are still culled
+function fill(o, list, cols) {
+ bounds.makeEmpty();
+ list.forEach(([x, y, z, sx, sy, sz, rx = 0, ry = 0, rz = 0], i) => {
+  dummy.position.set(x, y, z); dummy.scale.set(sx, sy, sz); dummy.rotation.set(rx, ry, rz, 'YXZ'); dummy.updateMatrix();
+  o.setMatrixAt(i, dummy.matrix); if (cols) o.setColorAt(i, tint.setHex(cols[R01() * cols.length | 0]));
+  const r = 1.3 * Math.max(sx, sy, sz);
+  bounds.expandByPoint(corner.set(x - r, y - r, z - r)); bounds.expandByPoint(corner.set(x + r, y + r, z + r));
+ });
+ bounds.getBoundingSphere(o.geometry.boundingSphere);
+ o.instanceMatrix.needsUpdate = true; if (cols) o.instanceColor.needsUpdate = true;
+}
+// turns a group's box meshes into one instanced batch per material
+function bake(p) {
+ const by = new Map();
+ p.children.filter(o => o.isMesh && !o.isInstancedMesh && o.geometry.type === 'BoxGeometry').forEach(o => by.set(o.material, [...(by.get(o.material) || []), o]));
+ by.forEach((list, m) => {
+  const o = inst(p, UNIT, m, list.length); o.receiveShadow = true;
+  fill(o, list.map(({ position: q, rotation: a, geometry: { parameters: d } }) => [q.x, q.y, q.z, d.width, d.height, d.depth, a.x, a.y, a.z]));
+  list.forEach(b => { p.remove(b); b.geometry.dispose(); });
+ });
+}
+function rng(a) {
+ return () => { a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t ^= t + Math.imul(t ^ t >>> 7, 61 | t); return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+}
+let R01 = Math.random;
+
+const ground = new T.Group(); S.add(ground);
+
+// ===== Procedural PBR textures: albedo + normal + roughness =====
+function vnoise(u, v, fx, fy) { // tileable value noise
+ const x = u * fx, y = v * fy, i = Math.floor(x), j = Math.floor(y);
+ const h = (a, b) => { const n = Math.sin((a % fx) * 127.1 + (b % fy) * 311.7) * 43758.5453; return n - Math.floor(n); };
+ const a = x - i, b = y - j, s = a * a * (3 - 2 * a), t = b * b * (3 - 2 * b);
+ return (h(i, j) * (1 - s) + h(i + 1, j) * s) * (1 - t) + (h(i, j + 1) * (1 - s) + h(i + 1, j + 1) * s) * t;
+}
+function pbr(height, lo, hi, r0, r1, bump, rx = 1, ry = 1) {
+ const N = 256, H = new Float32Array(N * N);
+ for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) H[y * N + x] = height(x / N, y / N);
+ const tex = (px, srgb) => {
+  const c = document.createElement('canvas'); c.width = c.height = N; const g = c.getContext('2d'), d = g.createImageData(N, N);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+   const k = (y * N + x) * 4, q = px(x, y); d.data[k] = q[0]; d.data[k + 1] = q[1]; d.data[k + 2] = q[2]; d.data[k + 3] = 255;
+  }
+  g.putImageData(d, 0, 0);
+  const t = new T.CanvasTexture(c); t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(rx, ry); t.anisotropy = 8; if (srgb) t.encoding = T.sRGBEncoding; return t;
+ };
+ const at = (x, y) => H[((y + N) % N) * N + (x + N) % N];
+ return {
+  map: tex((x, y) => lo.map((c, i) => c + (hi[i] - c) * at(x, y)), true),
+  normalMap: tex((x, y) => {
+   const dx = (at(x - 1, y) - at(x + 1, y)) * bump, dy = (at(x, y + 1) - at(x, y - 1)) * bump, l = Math.hypot(dx, dy, 1);
+   return [dx, dy, 1].map(n => (n / l * .5 + .5) * 255);
+  }),
+  roughnessMap: tex((x, y) => { const r = (r0 + (r1 - r0) * at(x, y)) * 255; return [r, r, r]; })
+ };
+}
+const grain = (f, g) => (u, v) => .6 * vnoise(u, v, f, f) + .4 * vnoise(u, v, g, g);
+const roadMat = new T.MeshStandardMaterial({ ...pbr(grain(32, 128), [38, 40, 45], [82, 86, 92], 1, .8, 2, 2, 150), roughness: .85, metalness: .08 });
+const at = roadMat.map; // scrolled by world()
+const grassMat = new T.MeshStandardMaterial({ ...pbr(grain(12, 96), [52, 82, 30], [122, 152, 70], 1, .85, 3, 60, 100), roughness: 1 });
+const gt = grassMat.map;
+
+// keeps texel size constant on stretched instanced boxes
+function worldUV(m) {
+ m.onBeforeCompile = sh => sh.vertexShader = sh.vertexShader.replace('#include <uv_vertex>', `#include <uv_vertex>
+ #ifdef USE_INSTANCING
+  vec3 sz = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+  vec3 an = abs(normal);
+  vUv = uv * (an.x > .5 ? sz.zy : an.y > .5 ? sz.xz : sz.xy) / 3.0;
+ #endif`);
+}
+function skin(m, set, world = true) { Object.assign(m, set, { roughness: 1 }); if (world) worldUV(m); }
+skin(mat.wall, pbr(grain(24, 96), [215, 215, 215], [255, 255, 255], .95, .8, 1.5));
+skin(mat.roof, pbr((u, v) => .5 + .5 * Math.sin(u * Math.PI * 16), [180, 180, 180], [255, 255, 255], .65, .4, 3));
+skin(mat.lot, pbr(grain(8, 64), [185, 185, 185], [255, 255, 255], 1, .8, 2));
+skin(mat.steel, pbr((u, v) => vnoise(u, v, 4, 128), [200, 200, 200], [255, 255, 255], .5, .3, .6));
+skin(mat.trunk, pbr((u, v) => .7 * vnoise(u, v, 24, 4) + .3 * vnoise(u, v, 64, 32), [140, 140, 140], [255, 255, 255], 1, .9, 4), false);
+blk(ground, 500, .02, 900, grassMat, 0, -.06, 0);
 [-7.6, 7.6].forEach(x => blk(ground, 10.4, .02, 900, roadMat, x, -.03, 0));
 [-10.4, -2.9, 2.9, 10.4].forEach(x => blk(ground, .18, .02, 900, mat.white, x, 0, 0));
 [-2.6, 2.6].forEach(x => blk(ground, .12, .02, 900, mat.yellow, x, 0, 0));
@@ -513,32 +588,29 @@ const crown = new T.IcosahedronGeometry(1, 2); {
  for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), z = p.getZ(i), k = 1 + .22 * Math.sin(x * 7 + y * 5) * Math.cos(z * 8 - y * 3); p.setXYZ(i, x * k, y * k, z * k); }
  crown.computeVertexNormals();
 }
-const leafM = M(0xffffff, 1), dummy = new T.Object3D(), tint = new T.Color(), plants = [];
-function inst(p, geo, m, list, cols) {
- const o = new T.InstancedMesh(geo, m, list.length);
- list.forEach(([x, y, z, sx, sy, sz, rx = 0, ry = 0], i) => {
-  dummy.position.set(x, y, z); dummy.scale.set(sx, sy, sz); dummy.rotation.set(rx, ry, 0, 'YXZ'); dummy.updateMatrix();
-  o.setMatrixAt(i, dummy.matrix); if (cols) o.setColorAt(i, tint.setHex(cols[i * 7 % cols.length]));
- });
- o.frustumCulled = false; o.u = list.length; p.add(o); plants.push(o); return o;
-}
-const rnd = (a, b) => a + Math.random() * (b - a);
+const leafM = M(0xffffff, 1);
+skin(leafM, pbr(grain(16, 48), [170, 170, 170], [255, 255, 255], .9, .7, 3, 3, 3), false);
+const rnd = (a, b) => a + R01() * (b - a);
 function greenery(g, side) {
- const p = new T.Group(); g.add(p); const tr = [], cr = [], pt = [], fr = [];
- for (let i = 0; i < 60; i++) {
-  const x = side * rnd(16, 44), z = rnd(0, 200), r = rnd(1.4, 2.8), y = rnd(2.4, 4);
-  if (side > 0 && x < 25 && z > 95 && z < 150) continue;
-  tr.push([x, y / 2, z, .22, y, .22]);
-  for (let j = 0; j < 3; j++) cr.push([x + rnd(-1, 1), y + rnd(0, 1.6), z + rnd(-1, 1), r * rnd(.7, 1), r * rnd(.6, .9), r * rnd(.7, 1)]);
- }
- for (let z = 12; z < 200; z += 38) {
-  const x = side * 15; pt.push([x, 2.5, z, .18, 5, .18]);
-  for (let k = 0; k < 8; k++) { const a = k * .785; fr.push([x + Math.sin(a) * 1.3, 4.9, z + Math.cos(a) * 1.3, .35, .05, 1.5, .4, a]); }
- }
+ const p = new T.Group(); g.add(p);
  const cy = new T.CylinderGeometry(.7, 1, 1, 6);
- inst(p, cy, mat.trunk, [...tr, ...pt]);
- inst(p, crown, leafM, cr, [0x2f5e25, 0x3f7230, 0x4e8235, 0x264f22, 0x5d8c3a]);
- inst(p, crown, leafM, fr, [0x4b8a2c, 0x5f9a34]);
+ const trunks = inst(p, cy, mat.trunk, 60, true), crowns = inst(p, crown, leafM, 180, true), palms = inst(p, cy, mat.trunk, 5), fronds = inst(p, crown, leafM, 40);
+ p.gen = hut => {
+  const tr = [], cr = [], pt = [], fr = [];
+  for (let i = 0; i < 60; i++) {
+   let x = side * rnd(16, 44); const z = rnd(0, 200), r = rnd(1.4, 2.8), y = rnd(2.4, 4);
+   if (side > 0 && x < 25 && z > 95 && z < 150) x = rnd(26, 44);
+   if (side < 0 && hut && x > -27 && z > 55 && z < 135) x = rnd(-44, -27);
+   tr.push([x, y / 2, z, .22, y, .22]);
+   for (let j = 0; j < 3; j++) cr.push([x + rnd(-1, 1), y + rnd(0, 1.6), z + rnd(-1, 1), r * rnd(.7, 1), r * rnd(.6, .9), r * rnd(.7, 1)]);
+  }
+  for (let n = 0; n < 5; n++) {
+   const x = side * 15, z = 12 + n * 38 + rnd(-5, 5); pt.push([x, 2.5, z, .18, 5, .18]);
+   for (let k = 0; k < 8; k++) { const a = k * .785; fr.push([x + Math.sin(a) * 1.3, 4.9, z + Math.cos(a) * 1.3, .35, .05, 1.5, .4, a]); }
+  }
+  fill(trunks, tr); fill(crowns, cr, [0x2f5e25, 0x3f7230, 0x4e8235, 0x264f22, 0x5d8c3a]);
+  fill(palms, pt); fill(fronds, fr, [0x4b8a2c, 0x5f9a34]);
+ };
  return p;
 }
 
@@ -602,6 +674,7 @@ const sunGlare = spr(puff('255,226,165', 1), 120, 75, 380, 90, 45);
 
 const wear = new T.MeshBasicMaterial({ color: 0x111111, transparent: true, opacity: .22, depthWrite: false });
 [-8.8, -4.4, 4.4, 8.8].forEach(x => [-.75, .75].forEach(d => blk(ground, .55, .02, 900, wear, x + d, -.012, 0)));
+bake(ground);
 
 const rainMax = 4500, rainGeo = new T.BufferGeometry(), rainPos = new Float32Array(rainMax * 3);
 for (let i = 0; i < rainMax; i++) { rainPos[i * 3] = (Math.random() - .5) * 70; rainPos[i * 3 + 1] = Math.random() * 32; rainPos[i * 3 + 2] = (Math.random() - .5) * 110; }
@@ -613,11 +686,10 @@ const ads = [['#c2185b','Pak Mat Teh Tarik','Stop at R&R Now'],['#e65100','Kak Y
 const chunks = [...Array(5)].map(() => {
  const g = new T.Group(); S.add(g);
  for (let z = 0; z < L; z += 12.5) [-6.6, 6.6].forEach(x => blk(g, .16, .02, 5, mat.white, x, .01, z));
- const rails = [];
- for (let z = 10; z < L; z += 20) { blk(g, .12, .3, 20, mat.steel, -13.3, .7, z); rails.push(blk(g, .12, .3, 20, mat.steel, 13.3, .7, z)); }
+ const rails = inst(g, UNIT, mat.steel, 10);
+ for (let z = 10; z < L; z += 20) { blk(g, .12, .3, 20, mat.steel, -13.3, .7, z); }
  const left = greenery(g, -1), right = greenery(g, 1), city = town(g, -1), cityR = town(g, 1), long = longhouse(g);
- const sh = []; for (let z = 0; z < L; z += 3.2) sh.push([rnd(-1.2, 1.2), .35, z, rnd(.6, 1.2), rnd(.4, .85), rnd(.8, 1.5)]);
- inst(g, crown, leafM, sh, [0x4c7c2c, 0x6a9438, 0x3a6427, 0x7ea044]);
+ const shrubs = inst(g, crown, leafM, 63, true);
  for (let z = 20; z < L; z += 50) {
   blk(g, .14, 7, .14, mat.steel, -14, 3.5, z); blk(g, 1.8, .1, .1, mat.steel, -13.1, 7, z); blk(g, .6, .16, .3, mat.lamp, -12.2, 6.92, z);
   blk(g, .14, 7, .14, mat.steel, 14, 3.5, z); blk(g, 1.8, .1, .1, mat.steel, 13.1, 7, z); blk(g, .6, .16, .3, mat.lamp, 12.2, 6.92, z);
@@ -627,7 +699,8 @@ const chunks = [...Array(5)].map(() => {
  const sign = board(gantry, 10, 2.8, 6.8, 6, -.2);
  blk(g, .4, 6, .4, mat.trunk, 18, 3, 140); blk(g, 8.4, 4.4, .3, mat.lot, 18, 7.5, 140.2);
  const lcd = board(g, 8, 4, 18, 7.5, 140);
- return { g, left, right, city, cityR, long, rails, sign, lcd, gantry, i: null };
+ [g, city, cityR, long, gantry].forEach(bake);
+ return { g, shrubs, left, right, city, cityR, long, rails, sign, lcd, gantry, i: null };
 });
 let adN = 0;
 const showAd = c => c.lcd(...ads[(((c.i + adN) % 5) + 5) % 5]);
@@ -640,6 +713,7 @@ blk(rnr, 7, 4, 9, mat.wall, 40, 2, 18); add(rnr, new T.SphereGeometry(3, 16, 8, 
 blk(rnr, 12, .6, 16, mat.red, 27, 5, 48); [42, 54].forEach(z => { blk(rnr, .4, 5, .4, mat.steel, 27, 2.5, z); blk(rnr, 1, 1.6, .6, mat.green, 25, .8, z); });
 board(rnr, 7, 2, 40, 5, -44.2)('#b71c1c', 'FOOD COURT', 'Local Dishes');
 board(rnr, 5, 3, 16, 4, -68)('#0d47a1', 'R&R JBK', 'Surau • Fuel • Restroom');
+bake(rnr);
 const parked = [[0xb3202a, -30, 'myvi'], [0x2458a6, -20, 'bezza'], [0x777d84, -5, 'kancil'], [0x222529, 10, 'myvi']].map(([c, z, m]) => {
  const k = car(c, m); rnr.add(k); k.position.set(32, 0, z); k.rotation.y = Math.PI / 2; return k;
 });
@@ -652,7 +726,10 @@ function world(z) {
   c.i = i; c.g.position.z = i * L;
   const free = !RNR.some(r => r > i * L - 70 && r < i * L + 270), km = (i * L + 100) / 1000, urban = TOWNS.some(t => Math.abs(t[0] - km) < (t[0] % 600 ? 2.5 : 5));
   c.left.visible = !urban; c.right.visible = !urban && free; c.city.visible = urban; c.cityR.visible = urban && free; c.long.visible = !urban && ((i % 11) + 11) % 11 === 5;
-  c.rails.forEach((r, j) => r.visible = !inRnr(i * L + 10 + j * 20));
+  fill(c.rails, Array.from({ length: 10 }, (_, j) => inRnr(i * L + 10 + j * 20) ? [13.3, .7, 10 + j * 20, 0, 0, 0] : [13.3, .7, 10 + j * 20, .12, .3, 20]));
+  R01 = rng(i * 9973 + 17); // same kilometre, same scenery
+  c.left.gen(c.long.visible); c.right.gen(false);
+  fill(c.shrubs, Array.from({ length: 63 }, (_, j) => [rnd(-1.2, 1.2), .35, j * 3.2, rnd(.6, 1.2), rnd(.4, .85), rnd(.8, 1.5)]), [0x4c7c2c, 0x6a9438, 0x3a6427, 0x7ea044]);
   const gz = i * L + 60, cKm = Math.max(0, gz / 1000), next = RNR.find(r => r > gz);
   c.gantry.visible = i % 2 === 0 && gz < END;
   if (i % 4 === 0) { const t = TOWNS.find(t => t[0] > cKm) || TOWNS[7]; c.sign('#0f6b45', t[1].toUpperCase() + ' ' + Math.max(0, t[0] - cKm).toFixed(0) + ' km', 'Bintulu ' + Math.max(0, 600 - cKm).toFixed(0) + ' km'); }
@@ -706,7 +783,21 @@ try { Object.assign(cfg, JSON.parse(localStorage.jbkCfg)); } catch (e) {}
 
 let lightsForced = false, camMode = 0, sigL = false, sigR = false, hazard = false, autoGear = true, manualGear = 1;
 
+// ===== Colour grading: filter on the 3D canvas + soft-light tint and vignette =====
+const gradeEl = document.createElement('div'); gradeEl.id = 'grade'; document.body.append(gradeEl);
+const GRADES = [ // contrast, saturation, sepia, top tint, bottom tint, vignette
+ [1.08, 1.14, .04, 'rgba(255,214,150,.22)', 'rgba(30,110,130,.20)', .25], // day
+ [1.12, 1.18, .12, 'rgba(255,140,70,.38)', 'rgba(40,60,130,.32)', .38],   // sunset
+ [1.12, .92, 0, 'rgba(60,100,220,.34)', 'rgba(0,70,90,.30)', .48]         // night
+];
+function grade() {
+ const [con, sat, sep, top, bottom, vig] = GRADES[timeIdx], d = WEATHERS[cfg.w].dark; // rain mutes the colours
+ R.domElement.style.filter = `contrast(${con}) saturate(${(sat * (1 - d * .45)).toFixed(2)}) sepia(${(sep * (1 - d)).toFixed(2)})`;
+ gradeEl.style.background = `radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,${vig + d * .15}) 100%), linear-gradient(${top}, transparent 55%, ${bottom})`;
+}
+
 function applyEnv() {
+ grade();
  const t = skies[timeIdx], w = WEATHERS[cfg.w];
  S.background = t.tex;
  S.fog.color.setHex(w.storm ? 0x1f2836 : t.fog);
@@ -723,6 +814,7 @@ function applyEnv() {
  $('#lightBtn').classList.toggle('active', lightsOn);
  roadMat.roughness = 0.85 - (w.wet * 0.68);
  roadMat.metalness = 0.08 + (w.wet * 0.35);
+ roadMat.normalScale.setScalar(1 - w.wet * .7); // water fills the grain
  rainSys.visible = w.rain > 0;
  rainGeo.setDrawRange(0, w.rain);
  $('#miniClock').textContent = t.clock;
@@ -895,6 +987,90 @@ $('#deployBtn').onclick = () => {
  }, 450);
 };
 
+// ===== Planar road reflections =====
+const rt = new T.WebGLRenderTarget(768, 384); rt.texture.encoding = T.sRGBEncoding;
+const Cm = new T.PerspectiveCamera(), fwd = new T.Vector3(), clip = new T.Plane(new T.Vector3(0, 1, 0), 1e5);
+const refl = { tRefl: { value: rt.texture }, uTexMat: { value: new T.Matrix4() }, uRefl: { value: 0 } };
+R.clippingPlanes = [clip]; // always one plane, so shaders are not rebuilt between passes
+roadMat.onBeforeCompile = sh => {
+ Object.assign(sh.uniforms, refl);
+ sh.vertexShader = 'uniform mat4 uTexMat;\nvarying vec4 vRefl;\n' + sh.vertexShader.replace('#include <fog_vertex>', `#include <fog_vertex>
+  vec4 wp = vec4(transformed, 1.0);
+  #ifdef USE_INSTANCING
+   wp = instanceMatrix * wp;
+  #endif
+  vRefl = uTexMat * modelMatrix * wp;`);
+ sh.fragmentShader = 'uniform sampler2D tRefl;\nuniform float uRefl;\nvarying vec4 vRefl;\n' + sh.fragmentShader.replace('#include <fog_fragment>', `#include <fog_fragment>
+  if (uRefl > 0.0) {
+   vec2 ruv = vRefl.xy / vRefl.w + (texture2D(normalMap, vUv).xy - 0.5) * 0.025;
+   vec3 rc = texture2D(tRefl, ruv).rgb * 0.5 + (texture2D(tRefl, ruv + vec2(0.0, 0.006)).rgb + texture2D(tRefl, ruv - vec2(0.0, 0.006)).rgb) * 0.25;
+   float fr = 0.2 + 0.8 * pow(1.0 - clamp(dot(normalize(vViewPosition), normalize(normal)), 0.0, 1.0), 3.0);
+   gl_FragColor.rgb = mix(gl_FragColor.rgb, rc, uRefl * fr);
+  }`);
+};
+function reflect() {
+ const wet = cfg.q > 0 ? WEATHERS[cfg.w].wet : 0; // off on Low
+ refl.uRefl.value = wet * .85;
+ if (!wet) return;
+ const w = cfg.q > 1 ? 768 : 384;
+ rt.setSize(w, Math.round(w / C.aspect));
+ C.updateMatrixWorld();
+ C.getWorldDirection(fwd); fwd.y *= -1;
+ Cm.position.set(C.position.x, -C.position.y, C.position.z);
+ Cm.up.set(0, 1, 0).applyQuaternion(C.quaternion); Cm.up.y *= -1;
+ Cm.lookAt(fwd.add(Cm.position)); Cm.updateMatrixWorld();
+ Cm.projectionMatrix.copy(C.projectionMatrix);
+ refl.uTexMat.value.set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, .5, .5, 0, 0, 0, 1).multiply(Cm.projectionMatrix).multiply(Cm.matrixWorldInverse);
+ ground.visible = rainSys.visible = false; clip.constant = -.03; R.shadowMap.autoUpdate = false;
+ R.setRenderTarget(rt); R.render(S, Cm); R.setRenderTarget(null);
+ ground.visible = true; rainSys.visible = WEATHERS[cfg.w].rain > 0; clip.constant = 1e5; R.shadowMap.autoUpdate = true;
+}
+
+// ===== Emissive bloom: draw only light sources (the rest black, so they still occlude), blur, add =====
+const bA = new T.WebGLRenderTarget(1, 1), bB = bA.clone(); bA.texture.encoding = T.sRGBEncoding;
+const black = new T.MeshBasicMaterial({ color: 0, fog: false, side: T.DoubleSide }), dark = new T.Color(0), fogWas = new T.Color();
+const quadCam = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1), quadScene = new T.Scene();
+const blur = new T.ShaderMaterial({
+ uniforms: { map: { value: null }, dir: { value: new T.Vector2() }, gain: { value: 1 } }, depthTest: false, depthWrite: false,
+ vertexShader: 'varying vec2 u; void main() { u = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+ fragmentShader: `uniform sampler2D map; uniform vec2 dir; uniform float gain; varying vec2 u;
+  void main() {
+   vec3 c = texture2D(map, u).rgb * 0.227;
+   c += (texture2D(map, u + dir * 1.385).rgb + texture2D(map, u - dir * 1.385).rgb) * 0.316;
+   c += (texture2D(map, u + dir * 3.231).rgb + texture2D(map, u - dir * 3.231).rgb) * 0.0703;
+   gl_FragColor = vec4(c * gain, 1.0);
+  }`
+});
+quadScene.add(new T.Mesh(new T.PlaneGeometry(2, 2), blur));
+function pass(from, to, x, y, gain = 1) {
+ blur.uniforms.map.value = from.texture; blur.uniforms.dir.value.set(x, y); blur.uniforms.gain.value = gain;
+ R.setRenderTarget(to); R.render(quadScene, quadCam);
+}
+function bloom() {
+ if (cfg.q === 0) return;
+ const t = skies[timeIdx], lampsLit = t.night || WEATHERS[cfg.w].dark > .4;
+ const w = Math.max(1, innerWidth >> 2), hh = Math.max(1, innerHeight >> 2);
+ bA.setSize(w, hh); bB.setSize(w, hh);
+ const swapped = [], hidden = [], bg = S.background;
+ S.traverseVisible(o => {
+  if (o.isSprite || o.isPoints || (o.isMesh && o.material.transparent)) hidden.push(o);
+  else if (o.isMesh) {
+   const m = o.material, glows = (m === mat.lamp && lampsLit) || (m.emissive && m.emissive.getHex() && m.emissiveIntensity > .3);
+   if (!glows) { swapped.push([o, m]); o.material = black; }
+  }
+ });
+ hidden.forEach(o => o.visible = false);
+ fogWas.copy(S.fog.color); S.fog.color.copy(dark); S.background = null; R.shadowMap.autoUpdate = false;
+ R.setRenderTarget(bA); R.render(S, C);
+ swapped.forEach(([o, m]) => o.material = m); hidden.forEach(o => o.visible = true);
+ S.fog.color.copy(fogWas); S.background = bg; R.shadowMap.autoUpdate = true;
+ blur.blending = T.NoBlending;
+ for (const k of [1, 2]) { pass(bA, bB, k / w, 0); pass(bB, bA, 0, k / hh); }
+ blur.blending = T.AdditiveBlending; R.autoClear = false;
+ pass(bA, null, 0, 0, t.night ? 1.8 : timeIdx === 1 ? 1.2 : .7);
+ R.autoClear = true;
+}
+
 const look = new T.Vector3(), want = new T.Vector3(), clock = new T.Clock();
 let last = 0;
 
@@ -1035,7 +1211,9 @@ function loop(now = 0) {
  drive(dt, f.position.z);
  sun.position.set(f.position.x + 16, 17, f.position.z + 10);
  sun.target.position.copy(f.position);
+ reflect();
  R.render(S, C);
+ bloom();
 }
 loop();
 </script>
